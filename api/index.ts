@@ -324,6 +324,17 @@ export const ntssHandler = {
       const user = await authenticate(request);
       if (!user) return respond({ status: 'error', code: 'UNAUTHORIZED' }, 401, corsOrigin);
 
+      // Learning teacher workspace: authority is resolved from the current database session, never a client role.
+      if (request.method === 'GET' && path === '/learning/teacher/access') {
+        const roles = new Set(['Teacher','TeacherAffairs','SchoolDirector','SchoolAdmin','SystemAdmin']);
+        if (!roles.has(String(user.role)) || user.student_id) return respond({status:'error',code:'FORBIDDEN'},403,corsOrigin);
+        const context = await resolveRequestContext(user);
+        if (!context.activeSchoolId || !context.allowedSchoolIds.includes(context.activeSchoolId)) return respond({status:'error',code:'SCHOOL_CONTEXT_REQUIRED'},403,corsOrigin);
+        const school = await pool.query("SELECT id FROM schools WHERE id=$1 AND status='ACTIVE' LIMIT 1",[context.activeSchoolId]);
+        if (!school.rows.length) return respond({status:'error',code:'FORBIDDEN'},403,corsOrigin);
+        return respond({status:'success',role:context.role,schoolId:context.activeSchoolId,permissions:['learning.questions.review']},200,corsOrigin);
+      }
+
       if (request.method === 'GET' && path === '/student/me') {
         if (user.role !== 'Student' || user.access_scope !== 'SELF' || !user.student_id || !user.school_id) {
           return respond({ status: 'error', code: 'FORBIDDEN' }, 403, corsOrigin);
