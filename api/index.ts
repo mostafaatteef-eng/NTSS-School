@@ -348,6 +348,68 @@ export const ntssHandler = {
         return respond({status:'success',role:context.role,schoolId:context.activeSchoolId,subjectScope,permissions:['learning.questions.review']},200,corsOrigin);
       }
 
+      // Secure assessment: the server owns questions, answer keys and scoring. Student-facing responses never include keys.
+      const isLearningStudent = user.role === 'Student' && user.access_scope === 'SELF' && !!user.student_id && !!user.school_id;
+      const learningStart = request.method === 'POST' ? path.match(/^\/learning\/lessons\/([A-Za-z0-9_.-]{1,80})\/attempts$/) : null;
+      if (learningStart) {
+        if (!isLearningStudent) return respond({status:'error',code:'FORBIDDEN'},403,corsOrigin);
+        const body: any = await request.json().catch(() => ({}));
+        const mode = body?.mode === 'exam' ? 'exam' : 'practice';
+        const count = Math.min(50, Math.max(1, Number(body?.count) || 10));
+        const lesson = await pool.query("SELECT id FROM learning_lessons WHERE id=$1",[learningStart[1]]);
+        if (!lesson.rows.length) return respond({status:'error',code:'NOT_FOUND'},404,corsOrigin);
+        // Only reviewed-in-scope questions are served; the key table is never joined here.
+        const picked = await pool.query(
+          `SELECT q.id AS question_id, q.current_version AS version, q.question_type, v.stem, v.bank_release,
+                  COALESCE(json_agg(json_build_object('key',o.option_key,'text',o.option_text) ORDER BY o.position) FILTER (WHERE o.option_key IS NOT NULL),'[]') AS options
+             FROM learning_questions q
+             JOIN learning_question_versions v ON v.question_id=q.id AND v.version=q.current_version
+             LEFT JOIN learning_question_options o ON o.question_id=q.id AND o.version=q.current_version
+            WHERE q.lesson_id=$1 AND q.grading_mode='auto' AND q.verification_status IN ('VERIFIED_ITEM','VERIFIED_CONCEPT','SUPPLEMENTARY')
+            GROUP BY q.id, q.current_version, q.question_type, v.stem, v.bank_release
+            ORDER BY random() LIMIT $2`,[learningStart[1],count]);
+        if (!picked.rows.length) return respond({status:'error',code:'NO_QUESTIONS'},404,corsOrigin);
+        const attemptId = crypto.randomUUID();
+        await pool.query("INSERT INTO learning_assessment_attempts(id,school_id,student_id,lesson_id,mode,bank_release) VALUES($1,$2,$3,$4,$5,$6)",[attemptId,user.school_id,user.student_id,learningStart[1],mode,picked.rows[0].bank_release]);
+        return respond({status:'success',attemptId,mode,questions:picked.rows.map((r:any)=>({questionId:r.question_id,version:r.version,type:r.question_type,stem:r.stem,options:r.options}))},200,corsOrigin);
+      }
+      const learningAnswer = request.method === 'POST' ? path.match(/^\/learning\/attempts\/([0-9a-f-]{36})\/answers$/) : null;
+      if (learningAnswer) {
+        if (!isLearningStudent) return respond({status:'error',code:'FORBIDDEN'},403,corsOrigin);
+        const body: any = await request.json().catch(() => ({}));
+        const questionId = String(body?.questionId || '').slice(0, 120);
+        const attempt = await pool.query("SELECT id,mode,finished_at FROM learning_assessment_attempts WHERE id=$1 AND school_id=$2 AND student_id=$3",[learningAnswer[1],user.school_id,user.student_id]);
+        if (!attempt.rows.length) return respond({status:'error',code:'NOT_FOUND'},404,corsOrigin);
+        if (attempt.rows[0].finished_at) return respond({status:'error',code:'ATTEMPT_FINISHED'},409,corsOrigin);
+        const key = await pool.query(
+          `SELECT q.current_version AS version, k.correct_answer, v.explanation
+             FROM learning_questions q
+             JOIN learning_question_versions v ON v.question_id=q.id AND v.version=q.current_version
+             JOIN learning_answer_keys k ON k.question_id=q.id AND k.version=q.current_version
+             JOIN learning_assessment_attempts a ON a.lesson_id=q.lesson_id AND a.id=$2
+            WHERE q.id=$1 AND q.grading_mode='auto'`,[questionId,learningAnswer[1]]);
+        if (!key.rows.length) return respond({status:'error',code:'NOT_FOUND'},404,corsOrigin);
+        const given = JSON.stringify(body?.answer ?? null);
+        const isCorrect = given === JSON.stringify(key.rows[0].correct_answer);
+        const stored = await pool.query(
+          "INSERT INTO learning_assessment_responses(attempt_id,question_id,version,answer,is_correct) VALUES($1,$2,$3,$4::jsonb,$5) ON CONFLICT (attempt_id,question_id) DO NOTHING",
+          [learningAnswer[1],questionId,key.rows[0].version,given,isCorrect]);
+        if (!stored.rowCount) return respond({status:'error',code:'ALREADY_ANSWERED'},409,corsOrigin);
+        // Practice mode returns feedback now. Exam mode never reveals the key or correctness until the admin policy releases results.
+        if (attempt.rows[0].mode === 'practice') return respond({status:'success',correct:isCorrect,explanation:key.rows[0].explanation || ''},200,corsOrigin);
+        return respond({status:'success',recorded:true},200,corsOrigin);
+      }
+      const learningFinish = request.method === 'POST' ? path.match(/^\/learning\/attempts\/([0-9a-f-]{36})\/finish$/) : null;
+      if (learningFinish) {
+        if (!isLearningStudent) return respond({status:'error',code:'FORBIDDEN'},403,corsOrigin);
+        const done = await pool.query(
+          `UPDATE learning_assessment_attempts a SET finished_at=now(),
+              score=COALESCE((SELECT round(100.0*count(*) FILTER (WHERE r.is_correct)/NULLIF(count(*),0),2) FROM learning_assessment_responses r WHERE r.attempt_id=a.id),0)
+            WHERE a.id=$1 AND a.school_id=$2 AND a.student_id=$3 AND a.finished_at IS NULL RETURNING a.mode,a.score`,[learningFinish[1],user.school_id,user.student_id]);
+        if (!done.rows.length) return respond({status:'error',code:'NOT_FOUND'},404,corsOrigin);
+        return respond({status:'success',finished:true,score:done.rows[0].mode==='practice'?Number(done.rows[0].score):null},200,corsOrigin);
+      }
+
       if (request.method === 'GET' && path === '/student/me') {
         if (user.role !== 'Student' || user.access_scope !== 'SELF' || !user.student_id || !user.school_id) {
           return respond({ status: 'error', code: 'FORBIDDEN' }, 403, corsOrigin);
