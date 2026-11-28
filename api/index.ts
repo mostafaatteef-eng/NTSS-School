@@ -321,6 +321,73 @@ export const ntssHandler = {
         }}, 200, corsOrigin, {'set-cookie': `ntss_session=${encodeURIComponent(token)}; Path=/; HttpOnly; Secure; SameSite=None; Max-Age=86400`});
       }
 
+      // Anonymous practice (no login). Practice mode only; results are not tied to a student and are never certifiable.
+      // The attempt token is an HMAC-signed, expiring id. The secret comes from the environment and is never in the repo.
+      const practiceMatch = path.match(/^\/learning\/practice\/(start|answer|finish)$/);
+      if (request.method === 'POST' && practiceMatch) {
+        const secret = String(process.env.LEARNING_ATTEMPT_SECRET || '');
+        if (secret.length < 32) return respond({status:'error',code:'PRACTICE_UNAVAILABLE'},503,corsOrigin);
+        const sign = (id: string, exp: number) => crypto.createHmac('sha256', secret).update(`${id}.${exp}`).digest('base64url');
+        const makeToken = (id: string) => { const exp = Date.now() + 2 * 3600 * 1000; return `${id}.${exp}.${sign(id, exp)}`; };
+        const readToken = (raw: string) => {
+          const [id, expText, sig] = String(raw || '').split('.');
+          const exp = Number(expText);
+          if (!/^[0-9a-f-]{36}$/.test(id || '') || !Number.isFinite(exp) || exp < Date.now() || !sig) return null;
+          const want = Buffer.from(sign(id, exp)); const got = Buffer.from(sig);
+          return want.length === got.length && crypto.timingSafeEqual(want, got) ? id : null;
+        };
+        const forwardedIp = String(request.headers.get('x-forwarded-for') || '').split(',')[0].trim() || 'unknown';
+        const limit = await pool.query(`INSERT INTO login_rate_limits(key_hash,attempts,window_started_at,updated_at) VALUES($1,1,now(),now())
+          ON CONFLICT(key_hash) DO UPDATE SET attempts=CASE WHEN login_rate_limits.window_started_at <= now()-interval '10 minutes' THEN 1 ELSE login_rate_limits.attempts+1 END,
+            window_started_at=CASE WHEN login_rate_limits.window_started_at <= now()-interval '10 minutes' THEN now() ELSE login_rate_limits.window_started_at END, updated_at=now()
+          RETURNING attempts`,[tokenHash('practice|'+forwardedIp)]);
+        if (Number(limit.rows[0].attempts) > 300) return respond({status:'error',code:'RATE_LIMITED'},429,corsOrigin);
+        const body: any = await request.json().catch(() => ({}));
+        if (practiceMatch[1] === 'start') {
+          const lessonId = String(body?.lessonId || '');
+          if (!/^[A-Za-z0-9_.-]{1,80}$/.test(lessonId)) return respond({status:'error',code:'BAD_REQUEST'},400,corsOrigin);
+          const count = Math.min(50, Math.max(1, Number(body?.count) || 10));
+          const picked = await pool.query(
+            `SELECT q.id AS question_id, q.current_version AS version, q.question_type, v.stem, v.bank_release,
+                    COALESCE(json_agg(json_build_object('key',o.option_key,'text',o.option_text) ORDER BY o.position) FILTER (WHERE o.option_key IS NOT NULL),'[]') AS options
+               FROM learning_questions q
+               JOIN learning_question_versions v ON v.question_id=q.id AND v.version=q.current_version
+               LEFT JOIN learning_question_options o ON o.question_id=q.id AND o.version=q.current_version
+              WHERE q.lesson_id=$1 AND q.grading_mode='auto' AND q.verification_status IN ('VERIFIED_ITEM','VERIFIED_CONCEPT','SUPPLEMENTARY')
+              GROUP BY q.id, q.current_version, q.question_type, v.stem, v.bank_release
+              ORDER BY random() LIMIT $2`,[lessonId,count]);
+          if (!picked.rows.length) return respond({status:'error',code:'NO_QUESTIONS'},404,corsOrigin);
+          const attemptId = crypto.randomUUID();
+          await pool.query("INSERT INTO learning_assessment_attempts(id,school_id,student_id,lesson_id,mode,bank_release,anonymous) VALUES($1,NULL,NULL,$2,'practice',$3,true)",[attemptId,lessonId,picked.rows[0].bank_release]);
+          return respond({status:'success',attemptToken:makeToken(attemptId),certifiable:false,questions:picked.rows.map((r:any)=>({questionId:r.question_id,version:r.version,type:r.question_type,stem:r.stem,options:r.options}))},200,corsOrigin);
+        }
+        const attemptId = readToken(body?.attemptToken);
+        if (!attemptId) return respond({status:'error',code:'INVALID_ATTEMPT_TOKEN'},401,corsOrigin);
+        const attempt = await pool.query("SELECT id,lesson_id,finished_at FROM learning_assessment_attempts WHERE id=$1 AND anonymous=true",[attemptId]);
+        if (!attempt.rows.length) return respond({status:'error',code:'NOT_FOUND'},404,corsOrigin);
+        if (attempt.rows[0].finished_at) return respond({status:'error',code:'ATTEMPT_FINISHED'},409,corsOrigin);
+        if (practiceMatch[1] === 'answer') {
+          const questionId = String(body?.questionId || '').slice(0, 120);
+          const key = await pool.query(
+            `SELECT q.current_version AS version, k.correct_answer, v.explanation
+               FROM learning_questions q
+               JOIN learning_question_versions v ON v.question_id=q.id AND v.version=q.current_version
+               JOIN learning_answer_keys k ON k.question_id=q.id AND k.version=q.current_version
+              WHERE q.id=$1 AND q.lesson_id=$2 AND q.grading_mode='auto'`,[questionId,attempt.rows[0].lesson_id]);
+          if (!key.rows.length) return respond({status:'error',code:'NOT_FOUND'},404,corsOrigin);
+          const given = JSON.stringify(body?.answer ?? null);
+          const isCorrect = given === JSON.stringify(key.rows[0].correct_answer);
+          const stored = await pool.query("INSERT INTO learning_assessment_responses(attempt_id,question_id,version,answer,is_correct) VALUES($1,$2,$3,$4::jsonb,$5) ON CONFLICT (attempt_id,question_id) DO NOTHING",[attemptId,questionId,key.rows[0].version,given,isCorrect]);
+          if (!stored.rowCount) return respond({status:'error',code:'ALREADY_ANSWERED'},409,corsOrigin);
+          return respond({status:'success',correct:isCorrect,explanation:key.rows[0].explanation || ''},200,corsOrigin);
+        }
+        const done = await pool.query(
+          `UPDATE learning_assessment_attempts a SET finished_at=now(),
+              score=COALESCE((SELECT round(100.0*count(*) FILTER (WHERE r.is_correct)/NULLIF(count(*),0),2) FROM learning_assessment_responses r WHERE r.attempt_id=a.id),0)
+            WHERE a.id=$1 AND a.anonymous=true AND a.finished_at IS NULL RETURNING a.score`,[attemptId]);
+        return respond({status:'success',finished:true,score:done.rows.length?Number(done.rows[0].score):null,certifiable:false},200,corsOrigin);
+      }
+
       const user = await authenticate(request);
       if (!user) return respond({ status: 'error', code: 'UNAUTHORIZED' }, 401, corsOrigin);
 
