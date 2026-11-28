@@ -332,7 +332,20 @@ export const ntssHandler = {
         if (!context.activeSchoolId || !context.allowedSchoolIds.includes(context.activeSchoolId)) return respond({status:'error',code:'SCHOOL_CONTEXT_REQUIRED'},403,corsOrigin);
         const school = await pool.query("SELECT id FROM schools WHERE id=$1 AND status='ACTIVE' LIMIT 1",[context.activeSchoolId]);
         if (!school.rows.length) return respond({status:'error',code:'FORBIDDEN'},403,corsOrigin);
-        return respond({status:'success',role:context.role,schoolId:context.activeSchoolId,permissions:['learning.questions.review']},200,corsOrigin);
+        // Subject scope: a Teacher reviews only assigned subjects; supervisory roles see all. Fail closed if the migration is missing.
+        const supervisory = new Set(['TeacherAffairs','SchoolDirector','SchoolAdmin','SystemAdmin']);
+        let subjectScope: string[] | 'ALL' = 'ALL';
+        if (!supervisory.has(String(context.role || user.role))) {
+          try {
+            const assigned = await pool.query("SELECT subject_id FROM learning_teacher_assignments WHERE school_id=$1 AND user_id=$2 ORDER BY subject_id",[context.activeSchoolId,user.id]);
+            subjectScope = assigned.rows.map((r:any)=>String(r.subject_id));
+          } catch (error:any) {
+            if (String(error?.code||'') !== '42P01') throw error;
+            return respond({status:'error',code:'LEARNING_SCHEMA_MISSING'},503,corsOrigin);
+          }
+          if (!subjectScope.length) return respond({status:'error',code:'NO_SUBJECT_ASSIGNMENT'},403,corsOrigin);
+        }
+        return respond({status:'success',role:context.role,schoolId:context.activeSchoolId,subjectScope,permissions:['learning.questions.review']},200,corsOrigin);
       }
 
       if (request.method === 'GET' && path === '/student/me') {
