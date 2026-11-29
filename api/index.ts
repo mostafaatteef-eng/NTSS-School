@@ -280,9 +280,11 @@ export const ntssHandler = {
         const staffRate = await consumeLoginAttempt(staffLoginKey);
         if (!staffRate.allowed) return respond({ status: 'error', code:'RATE_LIMITED', retryAfter:staffRate.retryAfter },429,corsOrigin);
         const dbStartedAt = performance.now();
+        // Unified entry: the identifier may be the account email or its username,
+        // so staff and SystemAdmin accounts can sign in from the teacher portal.
         const query = await pool.query(
           `SELECT id,email,full_name,role,access_scope,school_id,employee_id,password_hash,password_salt,password_iterations,is_active,status
-           FROM users WHERE lower(email)=$1 LIMIT 1`,
+           FROM users WHERE (lower(email)=$1 OR lower(COALESCE(username,''))=$1) LIMIT 1`,
           [email]
         );
         const dbMs = Math.round(performance.now() - dbStartedAt);
