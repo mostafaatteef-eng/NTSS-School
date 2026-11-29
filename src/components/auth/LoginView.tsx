@@ -98,7 +98,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
     {
       id: 'student',
       title: 'بوابة الطالب',
-      description: 'الحضور والغياب والتأخير والنتائج والمخالفات المسموح بنشرها للطالب.',
+      description: 'تصفح جدول الفصل بدون تسجيل، أو سجل دخولك لمتابعة الحضور والنتائج والمخالفات المنشورة.',
       action: 'دخول الطالب',
       icon: CalendarDays,
       className: 'border-amber-200 bg-amber-50/50 hover:border-amber-300',
@@ -150,7 +150,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
                   </div>
                   <div className="rounded-2xl border border-slate-200 bg-white p-3">
                     <div className="font-extrabold text-slate-800">بوابة الطالب</div>
-                    <div className="mt-1 leading-5">دخول الطالب بكوده وكلمة المرور فقط.</div>
+                    <div className="mt-1 leading-5">الجدول متاح بدون تسجيل؛ الحضور والنتائج بكود الطالب وكلمة المرور.</div>
                   </div>
                 </div>
               </section>
@@ -259,6 +259,24 @@ export const LoginView: React.FC<LoginViewProps> = ({
                       </>
                     )}
                   </button>
+
+                  {onOpenPublicSchedule && (
+                    <div className="space-y-3 pt-1">
+                      <div className="flex items-center gap-3 text-[11px] font-semibold text-slate-400">
+                        <span className="h-px flex-1 bg-slate-200" />
+                        أو
+                        <span className="h-px flex-1 bg-slate-200" />
+                      </div>
+                      <button
+                        type="button"
+                        onClick={onOpenPublicSchedule}
+                        className="flex w-full items-center justify-center gap-2 rounded-xl border border-[#008e8b]/30 bg-[#008e8b]/[0.05] px-4 py-3 text-sm font-extrabold text-[#007775] transition hover:bg-[#008e8b]/10"
+                      >
+                        <CalendarDays className="h-4 w-4" />
+                        تصفح الجدول بدون تسجيل
+                      </button>
+                    </div>
+                  )}
                 </form>
 
                 <div className="mt-5 flex items-start gap-2 border-t border-slate-100 pt-4 text-[11px] leading-5 text-slate-400">

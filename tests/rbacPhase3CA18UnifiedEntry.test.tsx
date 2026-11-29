@@ -85,6 +85,29 @@ describe('PHASE 3C-A18 — Unified Multi-Portal Entry & School-Aware Public Sche
     expect(container.textContent || '').toContain('كود الطالب');
   });
 
+  it('student portal offers schedule browsing without registration alongside secure credentials', async () => {
+    const publicSchedule = vi.fn();
+
+    await act(async () => {
+      root.render(<LoginView onLoginSuccess={() => {}} onOpenTeacherPortal={() => {}} onOpenPublicSchedule={publicSchedule} />);
+    });
+
+    await act(async () => {
+      (container.querySelector('[data-testid="entry-student"]') as HTMLButtonElement).click();
+    });
+
+    const browseButtons = Array.from(container.querySelectorAll('button')).filter(b => (b.textContent || '').includes('تصفح الجدول بدون تسجيل'));
+    expect(browseButtons.length).toBe(1);
+
+    await act(async () => {
+      (browseButtons[0] as HTMLButtonElement).click();
+    });
+
+    expect(publicSchedule).toHaveBeenCalledTimes(1);
+    // The credential form remains available for private student data.
+    expect(container.querySelector('#input-student-code')).not.toBeNull();
+  });
+
   it('teacher portal hands a SystemAdmin account to the main app (unified entry)', async () => {
     const systemAdmin: User = {
       id: 'SYS-1',
