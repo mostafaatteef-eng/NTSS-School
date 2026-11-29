@@ -36,9 +36,13 @@ import { CurriculumPlansView } from './CurriculumPlansView';
 interface TeacherPortalViewProps {
   currentUser?: User | null;
   onBackToLogin?: () => void;
+  // Unified entry: a staff or SystemAdmin account that signs in here is handed
+  // to the main app, which routes it to its own interface (system
+  // administration for a GLOBAL SystemAdmin).
+  onStaffLogin?: (user: User) => void;
 }
 
-export const TeacherPortalView: React.FC<TeacherPortalViewProps> = ({ onBackToLogin }) => {
+export const TeacherPortalView: React.FC<TeacherPortalViewProps> = ({ onBackToLogin, onStaffLogin }) => {
   const [activeTeacher, setActiveTeacher] = useState<Employee | null>(null);
   const [sessionToken, setSessionToken] = useState<string | null>(storageService.getTeacherSessionToken());
   const [portalTab, setPortalTab] = useState<'today' | 'weekly' | 'classes' | 'curriculum' | 'homework' | 'resources' | 'exams' | 'requests'>('today');
@@ -218,7 +222,27 @@ export const TeacherPortalView: React.FC<TeacherPortalViewProps> = ({ onBackToLo
     try {
       const res = await storageService.teacherLogin(cleanUser, cleanPass);
       if (!res.success || !res.teacherSessionToken) {
-        setLoginError(res.message || 'بيانات الدخول غير صحيحة');
+        // Not a teacher account: try the staff/backend login so administrative
+        // accounts (including SystemAdmin) enter from this same gate. The
+        // server stays authoritative for the credential check and the role.
+        const staffResult = await storageService.login(cleanUser, cleanPass);
+        if (staffResult.success && staffResult.user) {
+          const staffUser = staffResult.user;
+          if (staffUser.role === 'Student') {
+            await storageService.logoutStaffSession();
+            setLoginError('حساب الطالب يدخل من بوابة الطالب.');
+            return;
+          }
+          if (onStaffLogin) {
+            setPassword('');
+            onStaffLogin(staffUser);
+            return;
+          }
+          await storageService.logoutStaffSession();
+          setLoginError('هذا الحساب ليس حساب معلم.');
+          return;
+        }
+        setLoginError('بيانات الدخول غير صحيحة');
         return;
       }
 
@@ -475,7 +499,7 @@ export const TeacherPortalView: React.FC<TeacherPortalViewProps> = ({ onBackToLo
           </div>
           <h2 className="text-xl font-bold text-slate-800">بوابة المعلم — الدخول الآمن</h2>
           <p className="text-xs text-slate-500 leading-relaxed">
-            يرجى تسجيل الدخول باستخدام اسم المستخدم وكلمة المرور المسلمة لك من الإدارة المدرسية
+            يرجى تسجيل الدخول باستخدام اسم المستخدم وكلمة المرور المسلمة لك من الإدارة المدرسية. حسابات الإدارة ومدير النظام تدخل من هنا أيضًا، ويوجهك النظام تلقائيًا إلى واجهتك.
           </p>
         </div>
 
