@@ -2,15 +2,12 @@ import React, { useState } from 'react';
 import {
   AlertCircle,
   ArrowRight,
-  Building2,
   CalendarDays,
   GraduationCap,
   Lock,
   LogIn,
-  Mail,
   School,
   ShieldCheck,
-  UsersRound,
 } from 'lucide-react';
 import { User } from '../../types';
 import { storageService } from '../../services/storageService';
@@ -22,18 +19,7 @@ interface LoginViewProps {
   onOpenTeacherPortal?: () => void;
 }
 
-type LoginPortal = 'home' | 'system' | 'staff' | 'student';
-
-const STAFF_PORTAL_ROLES = new Set([
-  'SchoolAdmin',
-  'SchoolDirector',
-  'StudentAffairs',
-  'TeacherAffairs',
-  'QualityOfficer',
-  'TrainingOfficer',
-  'SocialSpecialist',
-  'AdministrativeEmployee',
-]);
+type LoginPortal = 'home' | 'student';
 
 export const LoginView: React.FC<LoginViewProps> = ({
   onLoginSuccess,
@@ -41,14 +27,12 @@ export const LoginView: React.FC<LoginViewProps> = ({
   onOpenTeacherPortal,
 }) => {
   const [portal, setPortal] = useState<LoginPortal>('home');
-  const [email, setEmail] = useState('');
   const [studentCode, setStudentCode] = useState('');
   const [password, setPassword] = useState('');
   const [isLoading, setIsLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
 
   const resetForm = () => {
-    setEmail('');
     setStudentCode('');
     setPassword('');
     setErrorMessage('');
@@ -63,15 +47,10 @@ export const LoginView: React.FC<LoginViewProps> = ({
     e.preventDefault();
     setErrorMessage('');
 
-    if (portal !== 'system' && portal !== 'staff' && portal !== 'student') return;
+    if (portal !== 'student') return;
 
-    if (portal === 'student' && !studentCode.trim()) {
+    if (!studentCode.trim()) {
       setErrorMessage('يرجى إدخال كود الطالب');
-      return;
-    }
-
-    if (portal !== 'student' && !email.trim()) {
-      setErrorMessage('يرجى إدخال البريد الإلكتروني');
       return;
     }
 
@@ -82,9 +61,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
 
     setIsLoading(true);
     try {
-      const result = portal === 'student'
-        ? await storageService.loginStudent(studentCode.trim(), password)
-        : await storageService.login(email.trim(), password);
+      const result = await storageService.loginStudent(studentCode.trim(), password);
 
       if (!result.success || !result.user) {
         setErrorMessage(result.message || 'بيانات الدخول غير صحيحة.');
@@ -92,29 +69,10 @@ export const LoginView: React.FC<LoginViewProps> = ({
       }
 
       const user = result.user;
-      const isSystemAdmin = user.role === 'SystemAdmin' && user.accessScope === 'GLOBAL';
 
-      if (portal === 'student' && (user.role !== 'Student' || user.accessScope !== 'SELF')) {
+      if (user.role !== 'Student' || user.accessScope !== 'SELF') {
         await storageService.logoutStaffSession();
         setErrorMessage('هذا الحساب ليس حساب طالب صالحًا.');
-        return;
-      }
-
-      if (portal === 'system' && !isSystemAdmin) {
-        await storageService.logoutStaffSession();
-        setErrorMessage('هذا الحساب ليس حساب مدير نظام مركزي. استخدم بوابة إدارة المدرسة والعاملين.');
-        return;
-      }
-
-      if (portal === 'staff' && !STAFF_PORTAL_ROLES.has(user.role)) {
-        await storageService.logoutStaffSession();
-        if (user.role === 'SystemAdmin') {
-          setErrorMessage('حساب مدير النظام يدخل من بوابة إدارة النظام المركزي.');
-        } else if (user.role === 'Teacher') {
-          setErrorMessage('حساب المعلم يدخل من بوابة المعلم.');
-        } else {
-          setErrorMessage('هذا الحساب غير مصرح له بالدخول من بوابة إدارة المدرسة والعاملين.');
-        }
         return;
       }
 
@@ -128,26 +86,6 @@ export const LoginView: React.FC<LoginViewProps> = ({
 
   const portalCards = [
     {
-      id: 'system',
-      title: 'إدارة النظام المركزي',
-      description: 'إدارة المدارس والمستخدمين والمتابعة المركزية والتنقل بين المدارس المصرح بها.',
-      action: 'دخول مدير النظام',
-      icon: ShieldCheck,
-      className: 'border-[#008e8b]/30 bg-[#008e8b]/[0.04] hover:border-[#008e8b]/60',
-      iconClass: 'bg-[#008e8b]/10 text-[#008e8b]',
-      onClick: () => openPortal('system'),
-    },
-    {
-      id: 'staff',
-      title: 'إدارة المدرسة والعاملون',
-      description: 'مدير المدرسة والإدارات وشؤون الطلاب والمعلمين والجودة والتدريب والعاملون.',
-      action: 'دخول العاملين',
-      icon: Building2,
-      className: 'border-sky-200 bg-sky-50/50 hover:border-sky-300',
-      iconClass: 'bg-sky-100 text-sky-700',
-      onClick: () => openPortal('staff'),
-    },
-    {
       id: 'teacher',
       title: 'بوابة المعلم',
       description: 'الجدول والفصول والواجبات والموارد والطلبات باستخدام حساب المعلم المستقل.',
@@ -160,7 +98,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
     {
       id: 'student',
       title: 'بوابة الطالب',
-      description: 'الحضور والغياب والتأخير والنتائج والمخالفات المسموح بنشرها للطالب.',
+      description: 'تصفح جدول الفصل بدون تسجيل، أو سجل دخولك لمتابعة الحضور والنتائج والمخالفات المنشورة.',
       action: 'دخول الطالب',
       icon: CalendarDays,
       className: 'border-amber-200 bg-amber-50/50 hover:border-amber-300',
@@ -169,13 +107,8 @@ export const LoginView: React.FC<LoginViewProps> = ({
     },
   ] as const;
 
-  const formTitle = portal === 'system' ? 'دخول مدير النظام' : portal === 'student' ? 'دخول الطالب' : 'دخول إدارة المدرسة والعاملين';
-  const formDescription =
-    portal === 'system'
-      ? 'يتم تحديد صلاحية GLOBAL والمدارس المسموح بها من الخادم بعد تسجيل الدخول.'
-      : portal === 'student'
-        ? 'استخدم كود الطالب مع كلمة المرور أو PIN الآمن. الكود وحده لا يسمح بالدخول.'
-        : 'لا تحتاج لاختيار المدرسة؛ حسابك مرتبط بمدرستك وصلاحياتك من الخادم.';
+  const formTitle = 'دخول الطالب';
+  const formDescription = 'استخدم كود الطالب مع كلمة المرور أو PIN الآمن. الكود وحده لا يسمح بالدخول.';
 
   return (
     <div
@@ -212,12 +145,12 @@ export const LoginView: React.FC<LoginViewProps> = ({
                 </div>
                 <div className="grid grid-cols-2 gap-3 pt-1 text-xs text-slate-500">
                   <div className="rounded-2xl border border-slate-200 bg-white p-3">
-                    <div className="font-extrabold text-slate-800">مدير النظام</div>
-                    <div className="mt-1 leading-5">صلاحية مركزية GLOBAL واختيار المدرسة بعد الدخول.</div>
+                    <div className="font-extrabold text-slate-800">بوابة المعلم</div>
+                    <div className="mt-1 leading-5">دخول موحد للمعلمين والإدارة ومدير النظام؛ الخادم يوجه كل حساب إلى واجهته.</div>
                   </div>
                   <div className="rounded-2xl border border-slate-200 bg-white p-3">
-                    <div className="font-extrabold text-slate-800">إدارة المدرسة</div>
-                    <div className="mt-1 leading-5">مدرسة ثابتة مرتبطة بالحساب ولا يمكن تبديلها.</div>
+                    <div className="font-extrabold text-slate-800">بوابة الطالب</div>
+                    <div className="mt-1 leading-5">الجدول متاح بدون تسجيل؛ الحضور والنتائج بكود الطالب وكلمة المرور.</div>
                   </div>
                 </div>
               </section>
@@ -261,12 +194,8 @@ export const LoginView: React.FC<LoginViewProps> = ({
                   العودة لاختيار البوابة
                 </button>
                 <div className="space-y-3">
-                  <div className={`flex h-12 w-12 items-center justify-center rounded-2xl ${
-                    portal === 'system'
-                      ? 'bg-[#008e8b]/10 text-[#008e8b]'
-                      : 'bg-sky-100 text-sky-700'
-                  }`}>
-                    {portal === 'system' ? <ShieldCheck className="h-6 w-6" /> : <UsersRound className="h-6 w-6" />}
+                  <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-amber-100 text-amber-700">
+                    <GraduationCap className="h-6 w-6" />
                   </div>
                   <h1 className="text-2xl font-black text-slate-950 sm:text-3xl">{formTitle}</h1>
                   <p className="max-w-lg text-sm leading-7 text-slate-500">{formDescription}</p>
@@ -282,38 +211,15 @@ export const LoginView: React.FC<LoginViewProps> = ({
                 )}
 
                 <form onSubmit={handleSubmit} className="space-y-4">
-                  {portal === 'student' ? (
-                    <div className="space-y-1.5">
-                      <label htmlFor="input-student-code" className="block text-xs font-bold text-slate-700">كود الطالب</label>
-                      <div className="relative flex items-center">
-                        <GraduationCap className="pointer-events-none absolute right-3.5 h-4 w-4 text-slate-400" />
-                        <input id="input-student-code" type="text" autoComplete="username" required value={studentCode}
-                          onChange={e => setStudentCode(e.target.value)} placeholder="Student Code"
-                          className="w-full rounded-xl border border-slate-200 bg-slate-50 py-3 pl-4 pr-10 text-left text-sm font-medium outline-none transition focus:border-[#008e8b] focus:bg-white focus:ring-2 focus:ring-[#008e8b]/15" dir="ltr" />
-                      </div>
-                    </div>
-                  ) : (
                   <div className="space-y-1.5">
-                    <label htmlFor="input-email" className="block text-xs font-bold text-slate-700">
-                      البريد الإلكتروني
-                    </label>
+                    <label htmlFor="input-student-code" className="block text-xs font-bold text-slate-700">كود الطالب</label>
                     <div className="relative flex items-center">
-                      <Mail className="pointer-events-none absolute right-3.5 h-4 w-4 text-slate-400" />
-                      <input
-                        id="input-email"
-                        type="email"
-                        autoComplete="email"
-                        required
-                        value={email}
-                        onChange={e => setEmail(e.target.value)}
-                        placeholder="name@school.edu.eg"
-                        className="w-full rounded-xl border border-slate-200 bg-slate-50 py-3 pl-4 pr-10 text-left text-sm font-medium outline-none transition focus:border-[#008e8b] focus:bg-white focus:ring-2 focus:ring-[#008e8b]/15"
-                        dir="ltr"
-                      />
+                      <GraduationCap className="pointer-events-none absolute right-3.5 h-4 w-4 text-slate-400" />
+                      <input id="input-student-code" type="text" autoComplete="username" required value={studentCode}
+                        onChange={e => setStudentCode(e.target.value)} placeholder="Student Code"
+                        className="w-full rounded-xl border border-slate-200 bg-slate-50 py-3 pl-4 pr-10 text-left text-sm font-medium outline-none transition focus:border-[#008e8b] focus:bg-white focus:ring-2 focus:ring-[#008e8b]/15" dir="ltr" />
                     </div>
                   </div>
-
-                  )}
 
                   <div className="space-y-1.5">
                     <label htmlFor="input-password" className="block text-xs font-bold text-slate-700">
@@ -353,6 +259,24 @@ export const LoginView: React.FC<LoginViewProps> = ({
                       </>
                     )}
                   </button>
+
+                  {onOpenPublicSchedule && (
+                    <div className="space-y-3 pt-1">
+                      <div className="flex items-center gap-3 text-[11px] font-semibold text-slate-400">
+                        <span className="h-px flex-1 bg-slate-200" />
+                        أو
+                        <span className="h-px flex-1 bg-slate-200" />
+                      </div>
+                      <button
+                        type="button"
+                        onClick={onOpenPublicSchedule}
+                        className="flex w-full items-center justify-center gap-2 rounded-xl border border-[#008e8b]/30 bg-[#008e8b]/[0.05] px-4 py-3 text-sm font-extrabold text-[#007775] transition hover:bg-[#008e8b]/10"
+                      >
+                        <CalendarDays className="h-4 w-4" />
+                        تصفح الجدول بدون تسجيل
+                      </button>
+                    </div>
+                  )}
                 </form>
 
                 <div className="mt-5 flex items-start gap-2 border-t border-slate-100 pt-4 text-[11px] leading-5 text-slate-400">

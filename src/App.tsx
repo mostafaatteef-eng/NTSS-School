@@ -331,6 +331,10 @@ export default function App() {
         <div className="max-w-7xl mx-auto">
           <TeacherPortalView
             onBackToLogin={() => setIsTeacherPortalOpen(false)}
+            onStaffLogin={(user) => {
+              setIsTeacherPortalOpen(false);
+              handleLoginSuccess(user);
+            }}
           />
         </div>
       </div>
